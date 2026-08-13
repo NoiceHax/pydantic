@@ -7327,3 +7327,84 @@ def test_nested_model_deduplication() -> None:
     assert 'Level1' in definitions
     assert 'Level1-Input' not in definitions
     assert 'Level1-Output' not in definitions
+
+
+_CAR_JSON_SCHEMA = {
+    '$defs': {
+        'Tire': {
+            'properties': {'brand': {'title': 'Brand', 'type': 'string'}},
+            'required': ['brand'],
+            'title': 'Tire',
+            'type': 'object',
+        }
+    },
+    'properties': {'tires': {'items': {'$ref': '#/$defs/Tire'}, 'title': 'Tires', 'type': 'array'}},
+    'required': ['tires'],
+    'title': 'Car',
+    'type': 'object',
+}
+
+
+class _Car:
+    """A custom type providing a standalone JSON Schema document, with its own definitions."""
+
+    @classmethod
+    def __get_pydantic_core_schema__(cls, source_type: Any, handler: GetCoreSchemaHandler) -> CoreSchema:
+        return core_schema.dict_schema()
+
+    @classmethod
+    def __get_pydantic_json_schema__(cls, schema: CoreSchema, handler: GetJsonSchemaHandler) -> JsonSchemaValue:
+        return _CAR_JSON_SCHEMA
+
+
+def test_embedded_defs_in_custom_json_schema() -> None:
+    """https://github.com/pydantic/pydantic/issues/12145"""
+    type_adapter = TypeAdapter(_Car)
+
+    assert type_adapter.json_schema() == _CAR_JSON_SCHEMA
+    # the returned document must not have been mutated during the first generation:
+    assert type_adapter.json_schema() == _CAR_JSON_SCHEMA
+
+
+def test_embedded_defs_in_custom_json_schema_ref_template() -> None:
+    assert TypeAdapter(_Car).json_schema(ref_template='#/components/schemas/{model}') == {
+        **_CAR_JSON_SCHEMA,
+        'properties': {'tires': {'items': {'$ref': '#/components/schemas/Tire'}, 'title': 'Tires', 'type': 'array'}},
+    }
+
+
+def test_embedded_defs_in_custom_json_schema_name_collision() -> None:
+    class Tire(BaseModel):
+        size: int
+
+    class Garage(BaseModel):
+        car: _Car
+        spare: Tire
+
+    json_schema = Garage.model_json_schema()
+    embedded_ref = json_schema['properties']['car']['properties']['tires']['items']['$ref']
+    model_ref = json_schema['properties']['spare']['$ref']
+
+    assert embedded_ref != model_ref
+    assert json_schema['$defs'] == {
+        embedded_ref.removeprefix('#/$defs/'): _CAR_JSON_SCHEMA['$defs']['Tire'],
+        model_ref.removeprefix('#/$defs/'): {
+            'properties': {'size': {'title': 'Size', 'type': 'integer'}},
+            'required': ['size'],
+            'title': 'Tire',
+            'type': 'object',
+        },
+    }
+
+
+def test_embedded_defs_in_with_json_schema() -> None:
+    class Model(BaseModel):
+        car: Annotated[Any, WithJsonSchema(_CAR_JSON_SCHEMA)]
+
+    assert Model.model_json_schema() == {
+        '$defs': _CAR_JSON_SCHEMA['$defs'],
+        'properties': {'car': {k: v for k, v in _CAR_JSON_SCHEMA.items() if k != '$defs'}},
+        'required': ['car'],
+        'title': 'Model',
+        'type': 'object',
+    }

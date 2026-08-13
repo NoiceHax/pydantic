@@ -434,7 +434,8 @@ class GenerateJsonSchema:
         definitions_remapping = self._build_definitions_remapping()
 
         if self.definitions:
-            json_schema['$defs'] = self.definitions
+            # copy to prevent a recursive dict reference, as `json_schema` may be one of the definitions:
+            json_schema = {**json_schema, '$defs': self.definitions}
 
         json_schema = definitions_remapping.remap_json_schema(json_schema)
 
@@ -559,6 +560,7 @@ class GenerateJsonSchema:
                 js_modify_function: GetJsonSchemaFunction = js_modify_function,
             ) -> JsonSchemaValue:
                 json_schema = js_modify_function(schema_or_field, current_handler)
+                json_schema = self._hoist_embedded_defs(json_schema)
                 if _core_utils.is_core_schema(schema_or_field):
                     json_schema = populate_defs(schema_or_field, json_schema)
                 original_schema = current_handler.resolve_ref_schema(json_schema)
@@ -581,6 +583,7 @@ class GenerateJsonSchema:
             current_handler = _schema_generation_shared.GenerateJsonSchemaHandler(self, new_handler_func)
 
         json_schema = current_handler(schema)
+        json_schema = self._hoist_embedded_defs(json_schema)
         if _core_utils.is_core_schema(schema):
             json_schema = populate_defs(schema, json_schema)
         return json_schema
@@ -2385,6 +2388,34 @@ class GenerateJsonSchema:
         self.json_to_defs_refs[json_ref] = defs_ref
         ref_json_schema = {'$ref': json_ref}
         return defs_ref, ref_json_schema
+
+    def _hoist_embedded_defs(self, json_schema: JsonSchemaValue) -> JsonSchemaValue:
+        """Move the definitions embedded in a JSON schema to the definitions managed by this class.
+
+        A custom `__get_pydantic_json_schema__` implementation can return a standalone JSON Schema
+        document, having its own `'$defs'` section referenced by local `'$ref'`s. As JSON references
+        are resolved against the root of the final document, such definitions have to be hoisted
+        (and the corresponding references updated) for them to keep resolving.
+        """
+        if not isinstance(json_schema.get('$defs'), dict):
+            return json_schema
+
+        # the schema is copied, as the remapping below mutates it in place and it may be owned by the
+        # user (e.g. a `WithJsonSchema` annotation, reused every time a JSON schema is generated):
+        json_schema = deepcopy(json_schema)
+        embedded_defs: dict[str, JsonSchemaValue] = json_schema.pop('$defs')
+        json_remapping: dict[JsonRef, JsonRef] = {}
+        for name, defs_schema in embedded_defs.items():
+            # A fake core reference is used, so that name collisions with the definitions
+            # coming from core schemas are resolved by the usual remapping logic:
+            defs_ref, ref_json_schema = self.get_cache_defs_ref_schema(CoreRef(f'{name}:{id(defs_schema)}'))
+            self.definitions[defs_ref] = defs_schema
+            json_remapping[JsonRef(DEFAULT_REF_TEMPLATE.format(model=name))] = JsonRef(ref_json_schema['$ref'])
+
+        remapping = _DefinitionsRemapping(defs_remapping={}, json_remapping=json_remapping)
+        for defs_schema in embedded_defs.values():
+            remapping.remap_json_schema(defs_schema)
+        return remapping.remap_json_schema(json_schema)
 
     def handle_ref_overrides(self, json_schema: JsonSchemaValue) -> JsonSchemaValue:
         """Remove any sibling keys that are redundant with the referenced schema.
