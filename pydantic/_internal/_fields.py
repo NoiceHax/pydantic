@@ -5,6 +5,7 @@ from __future__ import annotations as _annotations
 import dataclasses
 import warnings
 from collections.abc import Callable, Mapping
+from contextlib import nullcontext
 from functools import cache
 from inspect import Parameter, ismethoddescriptor
 from re import Pattern
@@ -609,23 +610,29 @@ def rebuild_model_fields(
             if field_info._complete:
                 rebuilt_fields[f_name] = field_info
             else:
-                new_field = _recreate_field_info(
-                    field_info, ns_resolver=ns_resolver, typevars_map=typevars_map, lenient=False
-                )
+                # The annotation of an inherited field must be evaluated using the namespaces
+                # of the class that defined it:
+                owner = _annotation_owner(cls, f_name)
+                with ns_resolver.push(owner) if owner is not cls else nullcontext():
+                    new_field = _recreate_field_info(
+                        field_info, ns_resolver=ns_resolver, typevars_map=typevars_map, lenient=False
+                    )
                 update_field_from_config(config_wrapper, f_name, new_field)
                 rebuilt_fields[f_name] = new_field
 
         if cls.__pydantic_extra_info__ is not None and not cls.__pydantic_extra_info__.complete:
-            # Not the best pattern (see comment in `_recreate_field_info()`):
-            ann = _typing_extra.eval_type(
-                cls.__pydantic_extra_info__.annotation,
-                *ns_resolver.types_namespace,
-            )
-            ann = _generics.replace_types(ann, typevars_map)
-            ann = _typing_extra.eval_type(
-                ann,
-                *ns_resolver.types_namespace,
-            )
+            owner = _annotation_owner(cls, '__pydantic_extra__')
+            with ns_resolver.push(owner) if owner is not cls else nullcontext():
+                # Not the best pattern (see comment in `_recreate_field_info()`):
+                ann = _typing_extra.eval_type(
+                    cls.__pydantic_extra_info__.annotation,
+                    *ns_resolver.types_namespace,
+                )
+                ann = _generics.replace_types(ann, typevars_map)
+                ann = _typing_extra.eval_type(
+                    ann,
+                    *ns_resolver.types_namespace,
+                )
             rebuilt_extra_info = PydanticExtraInfo(
                 annotation=ann,
                 complete=True,
@@ -634,6 +641,21 @@ def rebuild_model_fields(
             rebuilt_extra_info = cls.__pydantic_extra_info__
 
     return rebuilt_fields, rebuilt_extra_info
+
+
+def _annotation_owner(cls: type[BaseModel], ann_name: str) -> type[BaseModel]:
+    """Get the class of the MRO of `cls` defining the provided annotation.
+
+    Annotations are meant to be evaluated using the namespaces of the class they are defined in
+    (this is what `get_model_type_hints()` does during fields collection). Using the namespaces
+    of `cls` instead would fail for inherited annotations referencing symbols that aren't
+    available in the module where `cls` is defined.
+    """
+    for base in cls.__mro__:
+        if ann_name in _typing_extra.safe_get_annotations(base):
+            return base
+    # Can happen if the fields were set programmatically (e.g. by mutating `__pydantic_fields__`):
+    return cls
 
 
 def _recreate_field_info(

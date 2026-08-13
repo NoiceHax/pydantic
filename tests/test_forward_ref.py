@@ -1144,12 +1144,6 @@ def test_lazy_local_namespace_len() -> None:
     assert len(namespace) == 2
 
 
-@pytest.mark.xfail(
-    reason='While `get_cls_type_hints` uses the correct module ns for each base, `collect_model_fields` '
-    'will still use the `FieldInfo` instances from each base (see the `parent_fields_lookup` logic). '
-    'This means that `f` is still a forward ref in `Foo.model_fields`, and it gets evaluated in '
-    '`GenerateSchema._model_schema`, where only the module of `Foo` is considered.'
-)
 def test_uses_the_correct_globals_to_resolve_model_forward_refs(create_module):
     @create_module
     def module_1():
@@ -1172,6 +1166,56 @@ class Foo(Bar):
     )
 
     assert module_2.Foo.model_fields['f'].annotation is int
+
+
+def test_uses_the_correct_globals_to_rebuild_inherited_model_forward_refs(create_module):
+    """https://github.com/pydantic/pydantic/issues/12000"""
+
+    @create_module
+    def module_1():
+        from pydantic import BaseModel
+
+        class Outer(BaseModel):
+            class Inner(BaseModel):
+                outer: 'Outer'
+
+    module_2 = create_module(
+        f"""
+import {module_1.__name__} as module_1
+
+# Note: `Outer` is *not* imported in this module's namespace, and as such
+# the `outer` annotation can only be resolved using the namespaces of `Inner`:
+class SubInner(module_1.Outer.Inner):
+    pass
+        """
+    )
+
+    assert module_2.SubInner.model_fields['outer'].annotation is module_1.Outer
+
+    module_2.SubInner(outer=module_1.Outer())
+
+
+def test_uses_the_correct_globals_to_rebuild_inherited_extra_forward_refs(create_module):
+    @create_module
+    def module_1():
+        from pydantic import BaseModel
+
+        class Outer(BaseModel):
+            class Inner(BaseModel, extra='allow'):
+                __pydantic_extra__: 'dict[str, Outer]'
+
+    module_2 = create_module(
+        f"""
+import {module_1.__name__} as module_1
+
+class SubInner(module_1.Outer.Inner):
+    pass
+        """
+    )
+
+    assert module_2.SubInner.__pydantic_extra_info__.annotation == dict[str, module_1.Outer]
+
+    module_2.SubInner(extra=module_1.Outer())
 
 
 @pytest.mark.xfail(
