@@ -1997,9 +1997,12 @@ class GenerateSchema:
             return_hint = sig.return_annotation
             if return_hint is not sig.empty:
                 globalns, localns = self._types_namespace
-                type_hints = _typing_extra.get_function_type_hints(
-                    function, globalns=globalns, localns=localns, include_keys={'return'}
-                )
+                try:
+                    type_hints = _typing_extra.get_function_type_hints(
+                        function, globalns=globalns, localns=localns, include_keys={'return'}
+                    )
+                except NameError as e:
+                    raise PydanticUndefinedAnnotation.from_name_error(e) from e
                 return_schema = self.generate_schema(type_hints['return'])
 
         return core_schema.call_schema(
@@ -2020,7 +2023,10 @@ class GenerateSchema:
 
         sig = _typing_extra.signature_no_eval(function)
         globalns, localns = self._types_namespace
-        type_hints = _typing_extra.get_function_type_hints(function, globalns=globalns, localns=localns)
+        try:
+            type_hints = _typing_extra.get_function_type_hints(function, globalns=globalns, localns=localns)
+        except NameError as e:
+            raise PydanticUndefinedAnnotation.from_name_error(e) from e
 
         arguments_list: list[core_schema.ArgumentsParameter] = []
         var_args_schema: core_schema.CoreSchema | None = None
@@ -2097,7 +2103,10 @@ class GenerateSchema:
 
         sig = _typing_extra.signature_no_eval(function)
         globalns, localns = self._types_namespace
-        type_hints = _typing_extra.get_function_type_hints(function, globalns=globalns, localns=localns)
+        try:
+            type_hints = _typing_extra.get_function_type_hints(function, globalns=globalns, localns=localns)
+        except NameError as e:
+            raise PydanticUndefinedAnnotation.from_name_error(e) from e
 
         parameters_list: list[core_schema.ArgumentsV3Parameter] = []
 

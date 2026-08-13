@@ -1223,7 +1223,8 @@ class A[T]:
 @pytest.mark.skipif(sys.version_info < (3, 12), reason='requires Python 3.12+ for PEP 695 syntax with generics')
 def test_pep695_with_nested_scopes(create_module):
     """Nested scopes generally cannot be caught by `parent_frame_namespace`,
-    so currently this test is expected to fail.
+    so currently this test is expected to fail. As the annotations can't be evaluated,
+    schema building is deferred and the `NameError` is only raised when the function is called.
     """
 
     module = create_module(
@@ -1236,22 +1237,25 @@ class A[T]:
         @validate_call(validate_return=True)
         def inner(a: T) -> T: ...
 
+        return inner
+
     def h[S](self):
         @validate_call(validate_return=True)
         def inner(a: T) -> S: ...
+
+        return inner
         """
     )
 
     A = module.A
     a = A[int]()
     with pytest.raises(NameError):
-        a.g()
+        a.g()(1)
     with pytest.raises(NameError):
-        a.h()
+        a.h()(1)
 
-    with pytest.raises(NameError):
-        create_module(
-            """
+    module = create_module(
+        """
 from __future__ import annotations
 from pydantic import validate_call
 
@@ -1263,8 +1267,33 @@ class A[T]:
     class C[S]:
         @validate_call(validate_return=True)
         def f(a: T) -> S: ...
-            """
-        )
+        """
+    )
+
+    with pytest.raises(NameError):
+        module.A.B.f(1)
+    with pytest.raises(NameError):
+        module.A.C.f(1)
+
+
+def test_validate_call_deferred_forward_ref(create_module) -> None:
+    """https://github.com/pydantic/pydantic/issues/12620"""
+    module = create_module(
+        """
+from __future__ import annotations
+
+from pydantic import validate_call
+
+@validate_call(validate_return=True)
+def f(a: MyInt) -> MyStr:
+    return str(a)
+
+MyInt = int
+MyStr = str
+        """
+    )
+
+    assert module.f('1') == '1'
 
 
 class M0(BaseModel):

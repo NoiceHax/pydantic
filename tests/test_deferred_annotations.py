@@ -16,6 +16,7 @@ from pydantic import (
     field_validator,
     model_serializer,
     model_validator,
+    validate_call,
 )
 from pydantic.dataclasses import dataclass
 
@@ -147,6 +148,27 @@ def test_deferred_annotations_default_factory() -> None:
         f: int = Field(default_factory=def_factory)
 
     assert Model().f == 1
+
+
+def test_deferred_annotations_validate_call() -> None:
+    """https://github.com/pydantic/pydantic/issues/12620"""
+
+    @validate_call(validate_return=True)
+    def func(a: Int) -> Str:
+        return str(a)
+
+    Int = int
+    Str = str
+
+    assert func('1') == '1'
+
+
+def test_deferred_annotations_validate_call_undefined_name() -> None:
+    @validate_call
+    def func(a: Unknown) -> None: ...
+
+    with pytest.raises(NameError, match="name 'Unknown' is not defined"):
+        func(1)
 
 
 def test_deferred_annotations_custom_init() -> None:

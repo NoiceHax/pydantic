@@ -9,6 +9,7 @@ from typing import Any
 import pydantic_core
 
 from ..config import ConfigDict
+from ..errors import PydanticUndefinedAnnotation
 from ..plugin._schema_validator import create_schema_validator
 from ._config import ConfigWrapper
 from ._generate_schema import GenerateSchema, ValidateCallSupportedTypes
@@ -85,7 +86,14 @@ class ValidateCallWrapper:
         )
         self.config_wrapper = ConfigWrapper(config)
         if not self.config_wrapper.defer_build:
-            self._create_validators()
+            try:
+                self._create_validators()
+            except PydanticUndefinedAnnotation:
+                # Similarly to Pydantic models, if some annotations can't be evaluated yet
+                # (e.g. because they are deferred, or make use of forward references pointing
+                # to a symbol defined later), we defer the creation of the validators to the
+                # first call of the function.
+                self.__pydantic_complete__ = False
         else:
             self.__pydantic_complete__ = False
 
